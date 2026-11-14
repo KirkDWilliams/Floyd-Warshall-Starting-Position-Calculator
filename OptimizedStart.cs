@@ -1,4 +1,5 @@
 ﻿using Spectre.Console;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -7,12 +8,10 @@ namespace MapSearch;
 public class OptimizedStart
 {
     private const int INF = 1_000_000;
-    private const string _preloadedMap = "Use pre-loaded map";
-    private const string _createMap = "Create new map";
 
-    public static void Main()
+    public static bool Main(bool isRunning)
     {
-        List<GraphData> graphs = SelectionScreenV2();
+        List<GraphData> graphs = SelectionScreen();
 
         int[,] distanceGraph = StarterMatrix(graphs[0].Nodes);
 
@@ -20,43 +19,16 @@ public class OptimizedStart
             AddEdge(distanceGraph, edge.From, edge.To);
 
         RunFloydWarshall(distanceGraph, graphs[0].Nodes);
+        CalculateAndDisplayOptimizedStart(graphs, distanceGraph);
 
-        List<(List<int> Nodes, double Score)> outcomes = [];
-
-        var table = new Table()
-            .AddColumn("# of Targets")
-            .AddColumn("Score");
-
-        AnsiConsole.Live(table)
-            .Start(ctx =>
-            {
-                Thread.Sleep(1000);
-                for (var idx = 0; idx < graphs.Count; idx++)
-                {
-                    outcomes.Add(
-                        FindOptimizedStart(
-                            distanceGraph, graphs[idx].Nodes, graphs[idx].Targets));
-
-                    table.AddRow($"{graphs[idx].Targets}", $"{outcomes[idx].Score}");
-                    ctx.Refresh();
-                    Thread.Sleep(500);
-                }
-            });
-
-        //TODO: add a return to beginning
-        //      or a save results off to a file
-        Console.ReadLine();
+        var response = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Would you like to continue using the application or exit?").AddChoices("continue", "exit").DefaultValue("exit"));
+        return response.Equals("continue");
     }
 
-    private static List<GraphData> SelectionScreenV2()
+    private static List<GraphData> SelectionScreen()
     {
-        AnsiConsole.Status()
-            .Start("[bold yellow]Welcome[/]", ctx =>
-            {
-                ctx.Status("[green]Loading [italic] local data [/][/]...");
-                Thread.Sleep(1500);
-            });
-
+        const string _preloadedMap = "Use pre-loaded map";
+        const string _createMap = "Create new map";
         AnsiConsole.Write(new Table()
             .AddColumn("[bold yellow]Floyd-Warshall[/]").DoubleBorder()
             .AddRow("[blue]Starting Position Calculator[/]"));
@@ -68,7 +40,7 @@ public class OptimizedStart
             new SelectionPrompt<string>()
                 .Title("How would you like to proceed?")
                 .AddChoices(
-                    _preloadedMap, 
+                    _preloadedMap,
                     _createMap));
 
         List<GraphData> graphTargetOptions = [];
@@ -77,45 +49,197 @@ public class OptimizedStart
         switch (mapType)
         {
             case _preloadedMap:
-                string inputDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "Input"));
-                string[] options = Directory.GetFiles(inputDirectory);
+                graph = GetPreloadedMap();
+                break;
 
-                var load = AnsiConsole.Prompt(
-                    new SelectionPrompt<string>()
-                        .Title("Which loaded map would you like to run?")
-                        .AddChoices(options));
+            case _createMap:
+                graph = CreateMap();
+                break;
+        }
 
-                int selection = options.IndexOf(load);
+        //TODO: display that map
+        //var matrix = new Table().
 
-                string json = File.ReadAllText(options[selection]);
-                graph = JsonSerializer.Deserialize<GraphData>(json)!;
+        return SelectNumberOfStartingNodes(graphTargetOptions, graph);
+    }
 
-                var targets = AnsiConsole.Prompt(
+    private static GraphData GetPreloadedMap()
+    {
+        GraphData graph;
+        string inputDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "Input"));
+        string[] options = Directory.GetFiles(inputDirectory);
+
+        var load = AnsiConsole.Prompt(
+            new SelectionPrompt<string>()
+                .Title("Which loaded map would you like to run?")
+                .AddChoices(options));
+
+        int selection = options.IndexOf(load);
+
+        string json = File.ReadAllText(options[selection]);
+        graph = JsonSerializer.Deserialize<GraphData>(json)!;
+        return graph;
+    }
+
+    private static GraphData CreateMap()
+    {
+        GraphData graph = new();
+        HashSet<int> seenNodes = [];
+        List<int> nodes = [];
+        List<Edge> edges = [];
+
+        var buffer = new StringBuilder();
+        bool hasMoreEdges = true;
+        int edgeCount = 0;
+
+        AnsiConsole.Live(Render()).Start(ctx =>
+        {
+            ctx.Refresh();
+
+            while (hasMoreEdges || edgeCount < 4)
+            {
+                var key = Console.ReadKey(intercept: true);
+
+                if (key.Key == ConsoleKey.Enter)
+                {
+                    if (buffer.Length == 0 && edgeCount >= 4)
+                    {
+                        hasMoreEdges = false;
+                        break;
+                    }
+
+                    if (buffer.Length == 0)
+                    {
+                        Console.WriteLine("Please add more than 4 edges");
+                        buffer.Clear();
+                        continue;
+                    }
+
+                    if (int.TryParse(buffer.ToString(), out var n))   // "-" alone fails and is ignored
+                    {
+                        edgeCount++;
+                        seenNodes.Add(n);
+                        nodes.Add(n);
+                        buffer.Clear();
+                    }
+                }
+                else if (key.Key == ConsoleKey.Backspace && buffer.Length > 0)
+                {
+                    buffer.Length--;
+                }
+                else if (char.IsDigit(key.KeyChar) || (key.KeyChar == '-' && buffer.Length == 0))
+                {
+                    buffer.Append(key.KeyChar);
+                }
+
+                ctx.UpdateTarget(Render());
+            }
+        });
+
+        Rows Render()
+        {
+            var table = new Table().Title("Nodes").AddColumn("#");
+            for (int i = 0; i < seenNodes.Count; i++)
+                table.AddRow($"{nodes[i]}");
+
+            return new Rows(
+                table,
+                new Markup($"Enter an integer ([grey]Enter to add, empty Enter to finish[/]): [yellow]{Markup.Escape(buffer.ToString())}[/]▌"));
+        }
+
+        var orderedNodes = nodes.OrderBy(a => a).ToList();
+        foreach (var originNode in orderedNodes)
+        {
+            var destinationNode = AnsiConsole.Prompt(
+               new MultiSelectionPrompt<int>()
+                   .Title($"Which nodes does [red]{originNode}[/] connect to?")
+                   .AddChoices(orderedNodes.Except([originNode])));
+
+            foreach (var destination in destinationNode)
+            {
+                if (edges.Any(e => (e.To == originNode && e.From == destination) ||
+                                   (e.To == destination && e.From == originNode)))
+                    continue;
+
+                edges.Add(new Edge { From = originNode, To = destination, Weight = 1 });
+            }
+        }
+
+        graph.Nodes = seenNodes.Max() + 1;
+        graph.Edges = edges;
+
+        var saveInput = AnsiConsole.Prompt(
+            new SelectionPrompt<bool>().Title("Would you like to save this map?")
+                                       .AddChoices(true, false));
+        if (saveInput)
+        {
+            var name = AnsiConsole.Ask<string>("Would you like to call it?");
+
+            foreach (var invalidCharacter in Path.GetInvalidFileNameChars())
+                name = name.Replace(invalidCharacter, '_');
+
+            if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                name += ".json";
+
+            string newInputDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "Input"));
+            Directory.CreateDirectory(newInputDirectory);
+            string outputPath = Path.Combine(newInputDirectory, name);
+
+            string newJson = JsonSerializer.Serialize(graph, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(outputPath, newJson);
+
+            AnsiConsole.MarkupLine($"[green]Map saved to:[/] {Markup.Escape(outputPath)}");
+        }
+
+        return graph;
+    }
+
+    private static List<GraphData> SelectNumberOfStartingNodes(List<GraphData> graphTargetOptions, GraphData graph)
+    {
+        var targets = AnsiConsole.Prompt(
                     new MultiSelectionPrompt<string>()
                         .Title("How many players would you like to consider?")
                         .DefaultValue($"{graph.Targets}")
-                        .AddChoices("1", "2", "3", "4", "5", "6"));
+                        .AddChoices("2", "3", "4", "5", "6"));
 
-                foreach (var target in targets)
+        foreach (var target in targets)
+        {
+            GraphData targetGraph = new()
+            {
+                Edges = graph.Edges,
+                Nodes = graph.Nodes,
+                Targets = byte.Parse(target)
+            };
+
+            graphTargetOptions.Add(targetGraph);
+        }
+
+        return graphTargetOptions;
+    }
+
+    private static void CalculateAndDisplayOptimizedStart(List<GraphData> graphs, int[,] distanceGraph)
+    {
+        List<(List<int> Nodes, double Score)> outcomes = [];
+
+        var table = new Table()
+            .AddColumn("# of Targets")
+            .AddColumn("Score")
+            .AddColumn("Starting Locations");
+
+        AnsiConsole.Live(table)
+            .Start(ctx =>
+            {
+                Thread.Sleep(1000);
+                for (var idx = 0; idx < graphs.Count; idx++)
                 {
-                    GraphData targetGraph = new()
-                    {
-                        Edges = graph.Edges,
-                        Nodes = graph.Nodes,
-                        Targets = Int16.Parse(target)
-                    };
+                    var outcome = FindOptimizedStart(distanceGraph, graphs[idx].Nodes, graphs[idx].Targets);
+                    outcomes.Add(outcome);
 
-                    graphTargetOptions.Add(targetGraph);
+                    table.AddRow($"{graphs[idx].Targets}", $"{outcomes[idx].Score}", $"{string.Join(" ", outcome.Nodes)}");
+                    ctx.Refresh();
+                    Thread.Sleep(500);
                 }
-
-                return graphTargetOptions;
-
-            case _createMap:
-
-                break;
-        }      
-
-        return new List<GraphData>();
+            });
     }
 
     private static int[,] StarterMatrix(int n)
@@ -177,7 +301,7 @@ public class OptimizedStart
             }
 
             // Fitness Score: Balance of Uniform Spacing with Optimal Coverage of Empty Spaces
-            // Lower score is better
+            // --> Lower score is better
             double overallScore = variance + 2 * maxCoverageDistance;
 
             if (overallScore < bestScore)

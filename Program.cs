@@ -10,4 +10,10 @@ AnsiConsole.Status()
 
 Console.Clear();            
 Thread.Sleep(1000);
-OptimizedStart.Main();
+var isRunning = true;
+
+while (isRunning)
+{
+    isRunning = OptimizedStart.Main(isRunning);
+    Console.Clear();
+}
