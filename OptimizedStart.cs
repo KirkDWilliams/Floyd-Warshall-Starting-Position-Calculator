@@ -66,7 +66,7 @@ public class OptimizedStart()
                     var outcome = FindOptimizedStart(distanceGraph, graphs[idx].Nodes, graphs[idx].Targets);
                     outcomes.Add(outcome);
 
-                    table.AddRow($"{graphs[idx].Targets}", $"{outcome.Score}", $"{string.Join(" ", outcome.Nodes)}");
+                    table.AddRow($"{graphs[idx].Targets}", $"{outcomes[idx].Score}", $"{string.Join(" ", outcome.Nodes)}");
                     ctx.Refresh();
                     Thread.Sleep(500);
                 }
